@@ -172,21 +172,14 @@ global:
 
   
 scrape_configs:
+  - job_name: dcgm-exporter
+    static_configs:
+      - targets: ['localhost:9400']
 
-	- job_name: dcgm-exporter
-
-		static_configs:
-		
-			- targets: ['localhost:9400']
-
-
-- job_name: sglang
-
-	metrics_path: /metrics
-
-	static_configs:
-
-		- targets: ['localhost:8000'] # your_port
+  - job_name: sglang
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['localhost:8000']
 ```
     - 抓取 DCGM Exporter `:9400`
     - 抓取 SGLang `:8000/metrics`
@@ -247,6 +240,19 @@ curl -fsS http://localhost:9090/-/ready
 curl -fsS http://localhost:9090/api/v1/targets
 ```
 
+查看：
+
+```
+ssh -N -L 19090:127.0.0.1:9090 ubuntu@SERVER_IP
+```
+
+|想看什么|粘贴到查询框|
+|---|---|
+|每张 GPU 的利用率（%）|`DCGM_FI_DEV_GPU_UTIL{job="dcgm-exporter"}`|
+|每张 GPU 的显存接口活跃度（%）|`100 * DCGM_FI_PROF_DRAM_ACTIVE{job="dcgm-exporter"}`|
+|等待中的请求数|`sglang:num_queue_reqs{job="sglang"}`|
+|输出吞吐（最近 30 秒平均 tokens/s）|`sum(rate(sglang:generation_tokens_total{job="sglang"}[30s]))`|
+
 ---
 ## 6. 如何判断瓶颈
 
@@ -268,58 +274,7 @@ curl -fsS http://localhost:9090/api/v1/targets
 
 ---
 
-## 7. LLM 的 [[Prefill 与 Decode]]
-
-LLM 推理必须区分两个阶段：
-
-### Prefill
-
-- 一次处理多个输入 Token
-    
-- 通常矩阵运算规模较大
-    
-- 更容易利用 Tensor Core
-    
-- 主要影响 TTFT
-    
-
-实验负载可以采用：
-
-```
-长输入 + 短输出
-```
-
-例如固定较长 Prompt，只生成少量 Token。
-
-### Decode
-
-- 每次迭代通常只产生一个 Token
-    
-- 需要不断读取权重和 KV Cache
-    
-- 经常更容易受到显存带宽、Kernel Launch 和调度影响
-    
-- 主要影响 TPOT/ITL
-    
-
-实验负载可以采用：
-
-```
-短输入 + 长输出
-```
-
-在线连续批处理时，多个请求的 Prefill 和 Decode 会混合执行。DCGM 的秒级区间平均值无法自动分离它们，因此需要：
-
-- 使用受控负载分别测试两个阶段；或
-    
-- 结合推理引擎 Trace；或
-    
-- 按压测时间窗口与 Prometheus 数据对齐。
-    
-
----
-
-## 8. DCGM 不够时怎么办
+## 7. DCGM 不够时怎么办
 
 当 DCGM 已经帮助定位到某个方向，但仍无法解释原因时：
 
@@ -347,31 +302,3 @@ dcgmi profile --resume
 暂停操作会影响整个 DCGM Host Engine，而不只是某张 GPU。[NVIDIA Profiling 注意事项](https://docs.nvidia.com/datacenter/dcgm/latest/learn/modules/profiling.html)
 
 ---
-
-## 9. 总结
-
-完整的推理 profiling 方法是：
-
-```
-确定 SLO
-  → 固定工作负载
-  → 采集客户端指标
-  → 采集推理服务指标
-  → 使用 DCGM 观察 GPU
-  → 做并发和批大小扫描
-  → 找到吞吐与延迟拐点
-  → 建立瓶颈假设
-  → 必要时使用 Nsight 深入验证
-```
-
-需要特别记住：
-
-1. GPU Utilization 高不等于 GPU 性能已经充分发挥。
-    
-2. DCGM 负责发现硬件利用模式，不能替代 Kernel Profiler。
-    
-3. 吞吐必须与 P99、TTFT、TPOT 和错误率一起评价。
-    
-4. Prefill 和 Decode 应分开测试。
-    
-5. 最佳生产配置通常位于饱和点之前，而不是吞吐绝对最高点。
